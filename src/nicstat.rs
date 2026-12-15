@@ -422,10 +422,15 @@ fn update_nics(
             continue;
         }
 
-        let cols: Vec<u64> = rest
+        let cols: Result<Vec<u64>, _> = rest
             .split_whitespace()
-            .filter_map(|v| v.parse::<u64>().ok())
+            .map(str::parse::<u64>)
             .collect();
+
+        let Ok(cols) = cols else {
+            continue;
+        };
+
         if cols.len() < 16 {
             continue;
         }
