@@ -95,10 +95,6 @@ struct NicStats {
     ierr: u64,
     oerr: u64,
     coll: u64,
-    #[allow(dead_code)]
-    nocp: u64,
-    #[allow(dead_code)]
-    defer: u64,
     sat: u64,
 }
 
@@ -448,13 +444,11 @@ fn update_nics(
             rbytes: cols[0],
             rpackets: cols[1],
             ierr: cols[2],
-            nocp: cols[3] + cols[4],
-            sat: cols[2] + cols[3] + cols[4] + cols[10] + cols[11] + cols[13] + cols[14],
+            sat: cols[3] + cols[4] + cols[11] + cols[12],
             wbytes: cols[8],
             wpackets: cols[9],
             oerr: cols[10],
             coll: cols[13],
-            defer: cols[14],
         };
 
         let (is_up, is_loopback, mut speed_bps, mut duplex) = query_iface_ioctl(sock, name);
