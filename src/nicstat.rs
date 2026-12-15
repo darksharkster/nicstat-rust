@@ -530,26 +530,26 @@ fn read_udp_stats(snmp: &mut BufReader<File>) -> UdpStats {
 fn read_tcp_stats(snmp: &mut BufReader<File>, netstat: &mut BufReader<File>) -> TcpStats {
     let snmp_kv = parse_proc_kv_tables(snmp);
     let ext_kv = parse_proc_kv_tables(netstat);
-    let s_get = |k: &str| *snmp_kv.get(&("Tcp".into(), k.into())).unwrap_or(&0);
-    let e_get = |k: &str| *ext_kv.get(&("TcpExt".into(), k.into())).unwrap_or(&0);
+    let snmp_get = |k: &str| *snmp_kv.get(&("Tcp".into(), k.into())).unwrap_or(&0);
+    let tcpext_get = |k: &str| *ext_kv.get(&("TcpExt".into(), k.into())).unwrap_or(&0);
 
     TcpStats {
         timestamp: now_secs(),
-        in_data_inorder_segs: s_get("InSegs"),
-        out_data_segs: s_get("OutSegs"),
-        in_data_inorder_bytes: e_get("InOctets"),
-        in_data_unorder_segs: e_get("TCPOFOQueue"),
+        in_data_inorder_segs: snmp_get("InSegs"),
+        out_data_segs: snmp_get("OutSegs"),
+        in_data_inorder_bytes: tcpext_get("InOctets"),
+        in_data_unorder_segs: tcpext_get("TCPOFOQueue"),
         in_data_unorder_bytes: 0,
-        out_data_bytes: e_get("OutOctets"),
-        estab_resets: s_get("EstabResets"),
-        out_rsts: s_get("OutRsts"),
-        attempt_fails: s_get("AttemptFails"),
-        retrans_bytes: s_get("RetransSegs"),
-        passive_opens: s_get("PassiveOpens"),
-        active_opens: s_get("ActiveOpens"),
-        half_open_drop: e_get("TCPReqQFullDrop"),
-        listen_drop: e_get("ListenDrops"),
-        listen_drop_q0: e_get("ListenOverflows"),
+        out_data_bytes: tcpext_get("OutOctets"),
+        estab_resets: snmp_get("EstabResets"),
+        out_rsts: snmp_get("OutRsts"),
+        attempt_fails: snmp_get("AttemptFails"),
+        retrans_bytes: snmp_get("RetransSegs"),
+        passive_opens: snmp_get("PassiveOpens"),
+        active_opens: snmp_get("ActiveOpens"),
+        half_open_drop: tcpext_get("TCPReqQFullDrop"),
+        listen_drop: tcpext_get("ListenDrops"),
+        listen_drop_q0: tcpext_get("ListenOverflows"),
     }
 }
 
