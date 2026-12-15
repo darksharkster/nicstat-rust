@@ -118,12 +118,10 @@ struct TcpStats {
     timestamp: f64,
     in_data_inorder_segs: u64,
     out_data_segs: u64,
-    in_data_inorder_bytes: u64,
     #[allow(dead_code)]
     in_data_unorder_segs: u64,
     #[allow(dead_code)]
     in_data_unorder_bytes: u64,
-    out_data_bytes: u64,
     #[allow(dead_code)]
     estab_resets: u64,
     #[allow(dead_code)]
@@ -530,23 +528,21 @@ fn read_udp_stats(snmp: &mut BufReader<File>) -> UdpStats {
 fn read_tcp_stats(snmp: &mut BufReader<File>, netstat: &mut BufReader<File>) -> TcpStats {
     let snmp_kv = parse_proc_kv_tables(snmp);
     let ext_kv = parse_proc_kv_tables(netstat);
-    let snmp_get = |k: &str| *snmp_kv.get(&("Tcp".into(), k.into())).unwrap_or(&0);
+    let tcp_get = |k: &str| *snmp_kv.get(&("Tcp".into(), k.into())).unwrap_or(&0);
     let tcpext_get = |k: &str| *ext_kv.get(&("TcpExt".into(), k.into())).unwrap_or(&0);
 
     TcpStats {
         timestamp: now_secs(),
-        in_data_inorder_segs: snmp_get("InSegs"),
-        out_data_segs: snmp_get("OutSegs"),
-        in_data_inorder_bytes: tcpext_get("InOctets"),
+        in_data_inorder_segs: tcp_get("InSegs"),
+        out_data_segs: tcp_get("OutSegs"),
         in_data_unorder_segs: tcpext_get("TCPOFOQueue"),
         in_data_unorder_bytes: 0,
-        out_data_bytes: tcpext_get("OutOctets"),
-        estab_resets: snmp_get("EstabResets"),
-        out_rsts: snmp_get("OutRsts"),
-        attempt_fails: snmp_get("AttemptFails"),
-        retrans_bytes: snmp_get("RetransSegs"),
-        passive_opens: snmp_get("PassiveOpens"),
-        active_opens: snmp_get("ActiveOpens"),
+        estab_resets: tcp_get("EstabResets"),
+        out_rsts: tcp_get("OutRsts"),
+        attempt_fails: tcp_get("AttemptFails"),
+        retrans_bytes: tcp_get("RetransSegs"),
+        passive_opens: tcp_get("PassiveOpens"),
+        active_opens: tcp_get("ActiveOpens"),
         half_open_drop: tcpext_get("TCPReqQFullDrop"),
         listen_drop: tcpext_get("ListenDrops"),
         listen_drop_q0: tcpext_get("ListenOverflows"),
@@ -700,12 +696,10 @@ fn main() {
             if let (Some(s), Some(ns)) = (snmp.as_mut(), netstat.as_mut()) {
                 let tcp_new = read_tcp_stats(s, ns);
                 let dt = (tcp_new.timestamp - tcp_old.timestamp).max(0.001);
-                let in_kb = (tcp_new.in_data_inorder_bytes.saturating_sub(tcp_old.in_data_inorder_bytes) as f64) / 1024.0 / dt;
-                let out_kb = (tcp_new.out_data_bytes.saturating_sub(tcp_old.out_data_bytes) as f64) / 1024.0 / dt;
                 let in_seg = (tcp_new.in_data_inorder_segs.saturating_sub(tcp_old.in_data_inorder_segs) as f64) / dt;
                 let out_seg = (tcp_new.out_data_segs.saturating_sub(tcp_old.out_data_segs) as f64) / dt;
                 println!(
-                    "{t_str} TCP: InKB/s={in_kb:.2} OutKB/s={out_kb:.2} InSeg/s={in_seg:.2} OutSeg/s={out_seg:.2} ActOpen/s={:.2} PasOpen/s={:.2}",
+                    "{t_str} TCP: InSeg/s={in_seg:.2} OutSeg/s={out_seg:.2} ActOpen/s={:.2} PasOpen/s={:.2}",
                     (tcp_new.active_opens.saturating_sub(tcp_old.active_opens) as f64) / dt,
                     (tcp_new.passive_opens.saturating_sub(tcp_old.passive_opens) as f64) / dt,
                 );
