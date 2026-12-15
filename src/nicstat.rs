@@ -517,8 +517,8 @@ fn read_udp_stats(snmp: &mut BufReader<File>) -> UdpStats {
         timestamp: now_secs(),
         in_datagrams: get("InDatagrams"),
         out_datagrams: get("OutDatagrams"),
-        in_errors: get("InErrors") + get("NoPorts"),
-        out_errors: get("RcvbufErrors") + get("SndbufErrors"),
+        in_errors: get("InErrors") + get("NoPorts") + get("RcvbufErrors"),
+        out_errors: get("SndbufErrors"),
     }
 }
 
