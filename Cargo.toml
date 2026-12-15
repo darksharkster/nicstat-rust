@@ -10,3 +10,10 @@ path = "src/nicstat.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+
+[profile.release]
+strip = true          # Remove symbol tables from the binary
+opt-level = "z"       # Optimize for binary size instead of speed
+lto = true            # Enable link-time optimization to strip dead code across crates
+codegen-units = 1     # Allow global size optimizations across the whole crate
+panic = "abort"       # Drop stack-unwinding tables on panic
