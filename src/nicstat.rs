@@ -114,6 +114,13 @@ struct NicData {
 }
 
 #[derive(Clone, Copy, Default)]
+struct IpStats {
+    timestamp: f64,
+    in_octets: u64,
+    out_octets: u64,
+}
+
+#[derive(Clone, Copy, Default)]
 struct TcpStats {
     timestamp: f64,
     in_data_inorder_segs: u64,
@@ -513,6 +520,16 @@ fn parse_proc_kv_tables(reader: &mut BufReader<File>) -> HashMap<(String, String
     map
 }
 
+fn read_ip_stats(netstat: &mut BufReader<File>) -> IpStats {
+    let kv = parse_proc_kv_tables(netstat);
+    let get = |k: &str| *kv.get(&("IpExt".into(), k.into())).unwrap_or(&0);
+    IpStats {
+        timestamp: now_secs(),
+        in_octets: get("InOctets"),
+        out_octets: get("OutOctets"),
+    }
+}
+
 fn read_udp_stats(snmp: &mut BufReader<File>) -> UdpStats {
     let kv = parse_proc_kv_tables(snmp);
     let get = |k: &str| *kv.get(&("Udp".into(), k.into())).unwrap_or(&0);
@@ -637,6 +654,11 @@ fn main() {
     let mut snmp = File::open("/proc/net/snmp").ok().map(BufReader::new);
     let mut netstat = File::open("/proc/net/netstat").ok().map(BufReader::new);
 
+    let mut ip_old = IpStats {
+        timestamp: boot_time,
+        ..Default::default()
+    };
+
     let mut tcp_old = TcpStats {
         timestamp: boot_time,
         ..Default::default()
@@ -691,6 +713,20 @@ fn main() {
         }
 
         let t_str = time_label();
+
+        if show_tcp || show_udp {
+            if let Some(ns) = netstat.as_mut() {
+                let ip_new = read_ip_stats(ns);
+                let dt = (ip_new.timestamp - ip_old.timestamp).max(0.001);
+                let kb = |new: u64, old: u64| new.saturating_sub(old) as f64 / 1024.0 / dt;
+                println!(
+                    "{t_str} IP:  InKB/s={:.2} OutKB/s={:.2}",
+                    kb(ip_new.in_octets, ip_old.in_octets),
+                    kb(ip_new.out_octets, ip_old.out_octets),
+                );
+                ip_old = ip_new;
+            }
+        }
 
         if show_tcp {
             if let (Some(s), Some(ns)) = (snmp.as_mut(), netstat.as_mut()) {
