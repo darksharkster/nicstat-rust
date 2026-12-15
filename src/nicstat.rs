@@ -8,7 +8,6 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::mem;
-use std::os::unix::io::AsRawFd;
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -126,7 +125,6 @@ enum OutputStyle {
     Extended,
     ExtendedUtil,
     ExtendedParseable,
-    None,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -145,7 +143,9 @@ struct NicStats {
     ierr: u64,
     oerr: u64,
     coll: u64,
+    #[allow(dead_code)]
     nocp: u64,
+    #[allow(dead_code)]
     defer: u64,
     sat: u64,
 }
@@ -167,17 +167,26 @@ struct TcpStats {
     in_data_inorder_segs: u64,
     out_data_segs: u64,
     in_data_inorder_bytes: u64,
+    #[allow(dead_code)]
     in_data_unorder_segs: u64,
+    #[allow(dead_code)]
     in_data_unorder_bytes: u64,
     out_data_bytes: u64,
+    #[allow(dead_code)]
     estab_resets: u64,
+    #[allow(dead_code)]
     out_rsts: u64,
+    #[allow(dead_code)]
     attempt_fails: u64,
+    #[allow(dead_code)]
     retrans_bytes: u64,
     passive_opens: u64,
     active_opens: u64,
+    #[allow(dead_code)]
     half_open_drop: u64,
+    #[allow(dead_code)]
     listen_drop: u64,
+    #[allow(dead_code)]
     listen_drop_q0: u64,
 }
 
@@ -718,7 +727,6 @@ fn main() {
                     format_speed(nic.speed_bps),
                     format_duplex(nic.duplex)
                 ),
-                OutputStyle::None => {}
             }
 
             line_count = (line_count + 1) % PAGE_SIZE;
