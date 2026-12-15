@@ -495,7 +495,7 @@ fn time_label() -> String {
 fn main() {
     let args = Args::parse();
     unsafe {
-        signal(SIGCONT, handle_sigcont as sighandler_t);
+        signal(SIGCONT, handle_sigcont as *const () as sighandler_t);
     }
 
     let sock = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
