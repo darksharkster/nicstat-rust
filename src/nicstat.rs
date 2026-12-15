@@ -447,17 +447,16 @@ fn update_nics(
             defer: cols[14],
         };
 
-        let (mut is_up, is_loopback, mut speed_bps, mut duplex) = query_iface_ioctl(sock, name);
+        let (is_up, is_loopback, mut speed_bps, mut duplex) = query_iface_ioctl(sock, name);
         if let Some(ov) = overrides.get(name) {
             speed_bps = ov.speed_bps;
             duplex = ov.duplex;
-            is_up = true;
         }
 
         if nonlocal && is_loopback {
             continue;
         }
-        if !is_up && !list_only {
+        if !is_up && !list_only && speed_bps == 0 {
             continue;
         }
 
