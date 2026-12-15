@@ -576,7 +576,8 @@ fn calc_util(rbytes: u64, wbytes: u64, dt: f64, speed_bps: u64, duplex: u8) -> (
     let r_util = ((rbytes as f64 / max_bytes) * 100.0).min(100.0);
     let w_util = ((wbytes as f64 / max_bytes) * 100.0).min(100.0);
     let total_util = if duplex == DUPLEX_HALF {
-        (((rbytes + wbytes) as f64 / max_bytes) * 100.0).min(100.0)
+        (((rbytes as f64 + wbytes as f64) / max_bytes) * 100.0)
+            .min(100.0)
     } else {
         r_util.max(w_util)
     };
