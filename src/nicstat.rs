@@ -712,18 +712,19 @@ fn main() {
         }
 
         if show_udp {
-            if let Some(s) = snmp.as_mut() {
-                let udp_new = read_udp_stats(s);
-                let dt = (udp_new.timestamp - udp_old.timestamp).max(0.001);
-                let in_dg = (udp_new.in_datagrams.saturating_sub(udp_old.in_datagrams) as f64) / dt;
-                let out_dg = (udp_new.out_datagrams.saturating_sub(udp_old.out_datagrams) as f64) / dt;
-                let in_err = (udp_new.in_errors.saturating_sub(udp_old.in_errors) as f64) / dt;
-                let out_err = (udp_new.out_errors.saturating_sub(udp_old.out_errors) as f64) / dt;
-                println!(
-                    "{t_str} UDP: InDG/s={in_dg:.2} OutDG/s={out_dg:.2} InErr/s={in_err:.2} OutErr/s={out_err:.2}"
-                );
-                udp_old = udp_new;
-            }
+             if let Some(s) = snmp.as_mut() {
+                 let udp_new = read_udp_stats(s);
+                 let dt = (udp_new.timestamp - udp_old.timestamp).max(0.001);
+                 let rate = |new: u64, old: u64| new.saturating_sub(old) as f64 / dt;
+                 println!(
+                        "{t_str} UDP: InDG/s={:.2} OutDG/s={:.2} InErr/s={:.2} OutErr/s={:.2}",
+                        rate(udp_new.in_datagrams, udp_old.in_datagrams),
+                        rate(udp_new.out_datagrams, udp_old.out_datagrams),
+                        rate(udp_new.in_errors, udp_old.in_errors),
+                        rate(udp_new.out_errors, udp_old.out_errors),
+                 );
+                 udp_old = udp_new;
+             }
         }
 
         if line_count == 0 && !matches!(style, OutputStyle::Parseable | OutputStyle::ExtendedParseable) {
