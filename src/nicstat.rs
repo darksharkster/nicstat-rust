@@ -1,7 +1,6 @@
 use clap::Parser;
 use libc::{
-    c_int, c_void, ethtool_cmd, ifreq, ioctl, sighandler_t, signal, sockaddr, socket, AF_INET,
-    DUPLEX_FULL, DUPLEX_HALF, DUPLEX_UNKNOWN, ETHTOOL_GSET, IFF_LOOPBACK, IFF_UP, SIGCONT,
+    c_int, ifreq, ioctl, sighandler_t, signal, socket, AF_INET, IFF_LOOPBACK, IFF_UP, SIGCONT,
     SIOCETHTOOL, SIOCGIFFLAGS, SOCK_DGRAM,
 };
 use std::collections::{HashMap, HashSet};
@@ -14,6 +13,33 @@ use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const ETHTOOL_GSET: u32 = 0x00000001;
+const DUPLEX_HALF: u8 = 0x00;
+const DUPLEX_FULL: u8 = 0x01;
+const DUPLEX_UNKNOWN: u8 = 0xff;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EthtoolCmd {
+    cmd: u32,
+    supported: u32,
+    advertising: u32,
+    speed: u16,
+    duplex: u8,
+    port: u8,
+    phy_address: u8,
+    transceiver: u8,
+    autoneg: u8,
+    mdio_support: u8,
+    maxtxpkt: u32,
+    maxrxpkt: u32,
+    speed_hi: u16,
+    eth_tp_mdix: u8,
+    eth_tp_mdix_ctrl: u8,
+    lp_advertising: u32,
+    reserved: [u32; 2],
+}
 
 const NICSTAT_VERSION: &str = "1.95";
 const PAGE_SIZE: usize = 20;
@@ -201,10 +227,12 @@ fn parse_speed_overrides(specs: &[String]) -> HashMap<String, SpeedOverride> {
         } else {
             (rest, DUPLEX_FULL)
         };
-        let mbps: u64 = num_str.parse().unwrap_or_else(|_| {
-            eprintln!("nicstat: invalid speed in -S argument: {spec}");
-            process::exit(1);
-        });
+        let mbps: u64 = num_str
+            .parse::<u64>()
+            .unwrap_or_else(|_: std::num::ParseIntError| {
+                eprintln!("nicstat: invalid speed in -S argument: {spec}");
+                process::exit(1);
+            });
         map.insert(
             iface.to_string(),
             SpeedOverride {
@@ -238,9 +266,10 @@ fn query_iface_ioctl(sock: c_int, name: &str) -> (bool, bool, u64, u8) {
         }
     };
 
-    let mut ecmd: ethtool_cmd = unsafe { mem::zeroed() };
+
+    let mut ecmd: EthtoolCmd = unsafe { mem::zeroed() };
     ecmd.cmd = ETHTOOL_GSET;
-    ifr.ifr_ifru.ifru_data = (&mut ecmd as *mut ethtool_cmd).cast::<libc::c_char>();
+    ifr.ifr_ifru.ifru_data = (&mut ecmd as *mut EthtoolCmd).cast::<libc::c_char>();
 
     let (speed_bps, duplex) = unsafe {
         if ioctl(sock, SIOCETHTOOL, &mut ifr) == 0 {
