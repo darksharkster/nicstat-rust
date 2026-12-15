@@ -1,0 +1,512 @@
+I've reviewed the `nicstat` Rust implementation. There are several things worth fixing, including a few potential correctness bugs rather than merely stylistic improvements.
+
+Overall, the structure is reasonable: `/proc` provides the statistics, `ioctl` retrieves interface information, and the code maintains previous/current counters to calculate rates.
+
+I would preserve that architecture. I wouldn't introduce unnecessary abstractions or dependencies.
+
+Here are the findings, prioritised by their potential impact.
+
+## 1. Potential correctness bugs
+
+### 🔴 1. `-S` speed override incorrectly marks interfaces as UP
+
+**Lines 450–454**
+
+```rust
+if let Some(ov) = overrides.get(name) {
+    speed_bps = ov.speed_bps;
+    duplex = ov.duplex;
+    is_up = true;
+}
+```
+
+This is a genuine correctness bug.
+
+A speed override should only override speed and duplex. It should not change the actual interface state.
+
+For example:
+- `eth0` is DOWN.
+- You specify `-S eth0:1000`.
+- The program now reports `eth0` as UP.
+
+**Suggested fix:**
+
+```rust
+if let Some(ov) = overrides.get(name) {
+    speed_bps = ov.speed_bps;
+    duplex = ov.duplex;
+}
+```
+
+This is a necessary fix.
+
+---
+
+### 🔴 2. UDP outbound errors include receive errors
+
+**Lines 514–522**
+
+Current implementation:
+
+```rust
+UdpStats {
+    timestamp: now_secs(),
+    in_datagrams: get("InDatagrams"),
+    out_datagrams: get("OutDatagrams"),
+    in_errors: get("InErrors") + get("NoPorts"),
+    out_errors: get("RcvbufErrors") + get("SndbufErrors"),
+}
+```
+
+The problem is:
+
+```rust
+out_errors: get("RcvbufErrors") + get("SndbufErrors"),
+```
+
+`RcvbufErrors` represents receive-buffer errors, not outbound errors.
+
+I'd change it to:
+
+```rust
+out_errors: get("SndbufErrors"),
+```
+
+There is also a question about how you want to define inbound errors.
+
+Linux reports `NoPorts` separately from `InErrors`, so adding them can be appropriate when calculating total inbound delivery errors.
+
+---
+
+### 🟠 3. Wall-clock time is used for calculating rates
+
+**Lines 300–305, 572–584**
+
+Currently:
+
+```rust
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+```
+
+You use this timestamp to calculate elapsed time:
+
+```rust
+let dt = (nic.new.timestamp - nic.old.timestamp).max(0.001);
+```
+
+The problem is that `SystemTime` is not monotonic.
+
+If NTP adjusts the system clock, or the system time is changed manually, your calculated rates can become inaccurate.
+
+For network statistics, elapsed time should ideally use `std::time::Instant`.
+
+**Recommendation:**
+
+Maintain two different time sources:
+
+- `SystemTime` for the displayed Unix timestamp.
+- `Instant` for calculating elapsed time.
+
+This is a worthwhile correctness improvement.
+
+---
+
+### 🟠 4. Potential integer overflow in utilization calculations
+
+**Lines 572–584**
+
+Current implementation:
+
+```rust
+let total_util = if duplex == DUPLEX_HALF {
+    (((rbytes + wbytes) as f64 / max_bytes) * 100.0).min(100.0)
+} else {
+    r_util.max(w_util)
+};
+```
+
+This can overflow:
+
+```rust
+rbytes + wbytes
+```
+
+Although unlikely with normal network counters, it is easy to avoid.
+
+**Suggested fix:**
+
+```rust
+let total_util = if duplex == DUPLEX_HALF {
+    (((rbytes as f64 + wbytes as f64) / max_bytes) * 100.0)
+        .min(100.0)
+} else {
+    r_util.max(w_util)
+};
+```
+
+This also avoids performing integer addition unnecessarily.
+
+---
+
+### 🟠 5. Speed override multiplication can overflow
+
+**Lines 337–347**
+
+```rust
+let mbps: u64 = num_str
+    .parse::<u64>()
+    .unwrap_or_else(|_: std::num::ParseIntError| {
+        eprintln!("nicstat: invalid speed in -S argument: {spec}");
+        process::exit(1);
+    });
+```
+
+Then:
+
+```rust
+speed_bps: mbps * 1_000_000,
+```
+
+An excessively large input can overflow.
+
+In debug builds, this can panic. In optimized builds, it can wrap.
+
+I'd use:
+
+```rust
+let speed_bps = mbps.checked_mul(1_000_000)
+    .unwrap_or_else(|| {
+        eprintln!("nicstat: speed too large in -S argument: {spec}");
+        process::exit(1);
+    });
+```
+
+Then use `speed_bps` in the override.
+
+---
+
+### 🟠 6. First observation of an interface can produce misleading statistics
+
+**Lines 464–483 and 688–690**
+
+When a new interface is discovered:
+
+```rust
+old: NicStats::default(),
+new: stats,
+```
+
+You subsequently do:
+
+```rust
+for nic in nics.iter_mut().filter(|n| n.report && n.old.timestamp == 0.0) {
+    nic.old.timestamp = boot_time;
+}
+```
+
+This sets the old timestamp to system boot time, but leaves all the old counters at zero.
+
+Consequently, the first reported rates are calculated using:
+
+- Counters accumulated since the interface was created.
+- An elapsed time measured since system boot.
+
+These two periods might not match.
+
+This is particularly problematic for interfaces created after boot, such as virtual interfaces, containers, and newly created network devices.
+
+**Recommendation:**
+
+Consider treating the first observation of each interface as a baseline.
+
+For example:
+
+```rust
+if let Some(existing) = nics.iter_mut().find(|n| n.name == name) {
+    existing.old = existing.new;
+    existing.new = stats;
+    // ...
+} else {
+    nics.push(NicData {
+        name: name.to_string(),
+        is_up,
+        is_loopback,
+        speed_bps,
+        duplex,
+        report: true,
+        old: stats,
+        new: stats,
+    });
+}
+```
+
+This produces zero rates on the first observation rather than misleading averages.
+
+It is a design decision worth making explicitly.
+
+---
+
+### 🟠 7. `/proc/net/dev` parsing silently ignores invalid fields
+
+**Lines 425–430**
+
+Currently:
+
+```rust
+let cols: Vec<u64> = rest
+    .split_whitespace()
+    .filter_map(|v| v.parse::<u64>().ok())
+    .collect();
+```
+
+The issue is `filter_map`.
+
+Suppose one field cannot be parsed. It gets removed, shifting every subsequent column.
+
+You could end up interpreting transmit bytes as receive bytes, for example.
+
+A safer approach:
+
+```rust
+let cols: Result<Vec<u64>, _> = rest
+    .split_whitespace()
+    .map(str::parse::<u64>)
+    .collect();
+
+let Ok(cols) = cols else {
+    continue;
+};
+
+if cols.len() < 16 {
+    continue;
+}
+```
+
+This preserves column positions and rejects malformed rows.
+
+---
+
+### 🟠 8. TCP segment statistics are not necessarily data-segment statistics
+
+**Lines 534–535**
+
+```rust
+in_data_inorder_segs: s_get("InSegs"),
+out_data_segs: s_get("OutSegs"),
+```
+
+Linux TCP `InSegs` and `OutSegs` are general TCP segment counters.
+
+They aren't exclusively application data segments.
+
+Your output labels are:
+
+```text
+InSeg/s
+OutSeg/s
+```
+
+Those labels are fine.
+
+However, the internal field names:
+
+```rust
+in_data_inorder_segs
+out_data_segs
+```
+
+are misleading.
+
+I'd rename them to:
+
+```rust
+in_segs
+out_segs
+```
+
+This is primarily a semantic correction.
+
+---
+
+## 2. Other issues worth addressing
+
+| Location | Issue | Priority |
+|---|---|---|
+| `parse_args()` | Interval of zero is accepted, potentially creating a busy loop. | Medium |
+| `parse_speed_overrides()` | Empty interface names and zero speeds are accepted. | Low |
+| `update_nics()` | Requested interfaces that don't exist are silently ignored. | Low |
+| `update_nics()` | Repeated linear searches through `nics` using `.find()`. | Low |
+| `parse_proc_kv_tables()` | Header/value column mismatches are silently truncated by `zip()`. | Low |
+| `main()` | TCP/UDP statistics silently disappear if their proc files cannot be opened. | Medium |
+| `time_label()` | Displays UTC rather than local time. Verify intended behaviour. | Medium |
+| `main()` | Socket is closed manually rather than using an RAII wrapper. | Low |
+
+One additional consideration: `calc_util()` caps utilization at 100%, which is reasonable for a conventional utilization metric. However, it hides oversubscription or measurement anomalies. Whether that is desirable depends on the intended compatibility with the original nicstat.
+
+---
+
+## 3. Simplifications I'd recommend
+
+There are several places where the code can be cleaner without changing its architecture.
+
+### A. Simplify `format_duplex`
+
+Current:
+
+```rust
+fn format_duplex(duplex: u8) -> &'static str {
+    match duplex {
+        DUPLEX_FULL => "full",
+        DUPLEX_HALF => "half",
+        _ => "unkn",
+    }
+}
+```
+
+This is already idiomatic. I wouldn't change it.
+
+### B. Simplify `format_speed`
+
+Current:
+
+```rust
+fn format_speed(speed_bps: u64) -> String {
+    if speed_bps == 0 {
+        return "0".into();
+    }
+
+    let mbps = speed_bps / 1_000_000;
+
+    if mbps >= 1000 && mbps % 1000 == 0 {
+        format!("{}Gb", mbps / 1000)
+    } else {
+        format!("{}Mb", mbps)
+    }
+}
+```
+
+This is also perfectly reasonable.
+
+No need to make it more complicated.
+
+### C. Avoid repeated HashMap key allocations
+
+**Lines 514–516**
+
+```rust
+let get = |k: &str| *kv.get(&("Udp".into(), k.into())).unwrap_or(&0);
+```
+
+Every lookup constructs owned strings.
+
+Instead, consider changing the map structure to:
+
+```rust
+HashMap<String, HashMap<String, u64>>
+```
+
+Or, better, use a small helper that performs lookups without allocating.
+
+For example:
+
+```rust
+fn get_stat(
+    map: &HashMap<(String, String), u64>,
+    prefix: &str,
+    key: &str,
+) -> u64 {
+    map.get(&(prefix.to_string(), key.to_string()))
+        .copied()
+        .unwrap_or(0)
+}
+```
+
+This is more readable, although it still allocates. A nested map or borrowed-key approach would be better if optimising allocations is important.
+
+### D. Avoid unnecessary `Vec` allocation for interface statistics
+
+Currently:
+
+```rust
+let cols: Vec<u64> = ...
+```
+
+This allocates a vector for every interface on every iteration.
+
+Given that `/proc/net/dev` always has a fixed number of fields, you could parse directly into a fixed-size array.
+
+However, I wouldn't prioritise this. Interface monitoring is unlikely to be allocation-bound.
+
+### E. Use `HashMap` for NIC lookup only if necessary
+
+This:
+
+```rust
+nics.iter_mut().find(|n| n.name == name)
+```
+
+is O(n).
+
+A `HashMap<String, NicData>` could improve lookup performance, but would require changing the output iteration and potentially ordering.
+
+With a typical number of network interfaces, your current `Vec` is perfectly adequate.
+
+I would keep it.
+
+## 4. Things I would deliberately leave alone
+
+A few parts are already well designed:
+
+- `NicStats`, `TcpStats` and `UdpStats` using `Copy` and `Default`.
+- `OutputStyle` enum instead of scattering output-mode conditionals everywhere.
+- `saturating_sub()` for handling counter resets.
+- `HashSet` for filtering requested interfaces.
+- `SpeedOverride` as a dedicated type.
+- Separating interface discovery, statistics collection and output formatting.
+- Using `BufReader` for proc filesystem data.
+
+I wouldn't introduce async Rust, Tokio, traits, or elaborate generic abstractions here. This program is fundamentally a synchronous system-monitoring utility.
+
+## 5. My recommended fixing order
+
+I'd approach the changes in this order:
+
+| Order | Change | Reason |
+|---|---|---|
+| 1 | Fix `-S` incorrectly setting interfaces UP | Actual correctness bug |
+| 2 | Fix UDP outbound error calculation | Incorrect statistics |
+| 3 | Use monotonic time for rate calculations | Reliability |
+| 4 | Fix first-observation NIC baseline | Accurate initial readings |
+| 5 | Fix integer overflow possibilities | Robustness |
+| 6 | Fix `/proc/net/dev` parsing | Data integrity |
+| 7 | Rename misleading TCP fields | Clarity |
+| 8 | Simplify allocations and lookups | Minor optimisation |
+
+## 6. Overall assessment
+
+My assessment is that this is a reasonably clean Rust implementation.
+
+The biggest opportunities aren't architectural. They're around getting the statistics right, handling edge cases, and ensuring that reported values actually represent what their labels claim.
+
+I'd avoid a large refactor.
+
+**One important qualification:** This is a static source review. I've inspected the supplied implementation, but haven't compiled it or tested it against a live Linux system. I also don't have the accompanying Cargo project or tests.
+
+### What I'd recommend next
+
+I'd like to take this one step further: produce a corrected version of your existing `nicstat.rs` that:
+
+- Fixes the actual bugs identified above.
+- Preserves existing CLI behaviour and output formats.
+- Keeps the existing architecture.
+- Simplifies code only where there's a genuine benefit.
+- Avoids unnecessary dependencies.
+- Remains compatible with Linux.
+
+I'd favour a conservative refactoring rather than rewriting the application.
+
