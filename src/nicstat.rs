@@ -1,8 +1,8 @@
-use clap::Parser;
 use libc::{
     c_int, ifreq, ioctl, sighandler_t, signal, socket, AF_INET, IFF_LOOPBACK, IFF_UP, SIGCONT,
     SIOCETHTOOL, SIOCGIFFLAGS, SOCK_DGRAM,
 };
+use std::env;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -49,71 +49,23 @@ extern "C" fn handle_sigcont(_: c_int) {
     CAUGHT_CONT.store(true, Ordering::SeqCst);
 }
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "nicstat",
-    version = NICSTAT_VERSION,
-    about = "Print network traffic, KB/s (or Mbps) read and written"
-)]
 struct Args {
-    /// Track specified interface(s) only (comma-separated)
-    #[arg(short = 'i', value_delimiter = ',')]
     interfaces: Vec<String>,
-
-    /// Show non-local interfaces only (exclude loopback)
-    #[arg(short = 'n')]
     nonlocal: bool,
-
-    /// Summary output
-    #[arg(short = 's')]
     summary: bool,
-
-    /// Extended output
-    #[arg(short = 'x')]
     extended: bool,
-
-    /// Parseable output
-    #[arg(short = 'p')]
     parseable: bool,
-
-    /// Skip zero value lines
-    #[arg(short = 'z')]
     skip_zero: bool,
-
-    /// Show TCP statistics
-    #[arg(short = 't')]
     tcp: bool,
-
-    /// Show UDP statistics
-    #[arg(short = 'u')]
     udp: bool,
-
-    /// Equivalent to -x -u -t
-    #[arg(short = 'a')]
     all: bool,
-
-    /// List interface(s)
-    #[arg(short = 'l')]
     list: bool,
-
-    /// Output in Mbits/sec
-    #[arg(short = 'M')]
     mbps: bool,
-
-    /// Separate %rUtil and %wUtil
-    #[arg(short = 'U')]
     util_split: bool,
-
-    /// Specify interface speed and duplex: int:mbps[fd|hd]
-    #[arg(short = 'S', value_delimiter = ',')]
     speeds: Vec<String>,
-
-    /// Sampling interval in seconds
-    #[arg(default_value_t = 1)]
     interval: u64,
-
-    /// Number of iterations
     count: Option<u64>,
+    has_positional_args: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +149,152 @@ struct UdpStats {
     out_datagrams: u64,
     in_errors: u64,
     out_errors: u64,
+}
+
+fn print_usage(exit_code: i32) -> ! {
+    eprintln!(
+        "USAGE: nicstat [-hvnsxpztualMU] [-i int[,int...]] [-S int:mbps[,int:mbps...]] [interval [count]]\n\
+         \n\
+         \t-h\t\t# help\n\
+         \t-v\t\t# show version ({NICSTAT_VERSION})\n\
+         \t-i interface\t# track interface only\n\
+         \t-n\t\t# show non-local interfaces only (exclude lo0)\n\
+         \t-s\t\t# summary output\n\
+         \t-x\t\t# extended output\n\
+         \t-p\t\t# parseable output\n\
+         \t-z\t\t# skip zero value lines\n\
+         \t-t\t\t# show TCP statistics\n\
+         \t-u\t\t# show UDP statistics\n\
+         \t-a\t\t# equivalent to \"-x -u -t\"\n\
+         \t-l\t\t# list interface(s)\n\
+         \t-M\t\t# output in Mbits/sec\n\
+         \t-U\t\t# separate %rUtil and %wUtil\n\
+         \t-S int:mbps[fd|hd] # specify interface speed (Mbits/sec) and duplex"
+    );
+    process::exit(exit_code);
+}
+
+fn next_opt_val(args: &mut impl Iterator<Item = String>, flag: char) -> String {
+    args.next().unwrap_or_else(|| {
+        eprintln!("nicstat: option requires an argument -- '{flag}'");
+        process::exit(1);
+    })
+}
+
+fn parse_args() -> Args {
+    let mut raw = env::args();
+    let _prog = raw.next();
+
+    let mut opts = Args {
+        interfaces: Vec::new(),
+        nonlocal: false,
+        summary: false,
+        extended: false,
+        parseable: false,
+        skip_zero: false,
+        tcp: false,
+        udp: false,
+        all: false,
+        list: false,
+        mbps: false,
+        util_split: false,
+        speeds: Vec::new(),
+        interval: 1,
+        count: None,
+        has_positional_args: false,
+    };
+
+    let mut positionals: Vec<String> = Vec::new();
+    let mut end_of_opts = false;
+
+    while let Some(arg) = raw.next() {
+        if end_of_opts || !arg.starts_with('-') || arg == "-" {
+            positionals.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            end_of_opts = true;
+            continue;
+        }
+        if arg == "--help" {
+            print_usage(0);
+        }
+        if arg == "--version" {
+            println!("nicstat {NICSTAT_VERSION}");
+            process::exit(0);
+        }
+
+        let mut chars = arg[1..].chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                'h' => print_usage(0),
+                'v' => {
+                    println!("nicstat {NICSTAT_VERSION}");
+                    process::exit(0);
+                }
+                'n' => opts.nonlocal = true,
+                's' => opts.summary = true,
+                'x' => opts.extended = true,
+                'p' => opts.parseable = true,
+                'z' => opts.skip_zero = true,
+                't' => opts.tcp = true,
+                'u' => opts.udp = true,
+                'a' => opts.all = true,
+                'l' => opts.list = true,
+                'M' => opts.mbps = true,
+                'U' => opts.util_split = true,
+                'i' => {
+                    let val: String = if chars.as_str().is_empty() {
+                        next_opt_val(&mut raw, 'i')
+                    } else {
+                        let rest = chars.as_str().to_string();
+                        chars = "".chars();
+                        rest
+                    };
+                    opts.interfaces
+                        .extend(val.split(',').filter(|s| !s.is_empty()).map(String::from));
+                    break;
+                }
+                'S' => {
+                    let val: String = if chars.as_str().is_empty() {
+                        next_opt_val(&mut raw, 'S')
+                    } else {
+                        let rest = chars.as_str().to_string();
+                        chars = "".chars();
+                        rest
+                    };
+                    opts.speeds
+                        .extend(val.split(',').filter(|s| !s.is_empty()).map(String::from));
+                    break;
+                }
+                _ => {
+                    eprintln!("nicstat: invalid option -- '{ch}'");
+                    print_usage(1);
+                }
+            }
+        }
+    }
+
+    if let Some(iv_str) = positionals.first() {
+        opts.has_positional_args = true;
+        opts.interval = iv_str.parse::<u64>().unwrap_or_else(|_| {
+            eprintln!("nicstat: invalid interval: {iv_str}");
+            process::exit(1);
+        });
+    }
+    if let Some(cnt_str) = positionals.get(1) {
+        opts.has_positional_args = true;
+        opts.count = Some(cnt_str.parse::<u64>().unwrap_or_else(|_| {
+            eprintln!("nicstat: invalid count: {cnt_str}");
+            process::exit(1);
+        }));
+    }
+    if positionals.len() > 2 {
+        eprintln!("nicstat: too many positional arguments");
+        print_usage(1);
+    }
+
+    opts
 }
 
 fn now_secs() -> f64 {
@@ -493,7 +591,7 @@ fn time_label() -> String {
 }
 
 fn main() {
-    let args = Args::parse();
+    let args = parse_args();
     unsafe {
         signal(SIGCONT, handle_sigcont as *const () as sighandler_t);
     }
@@ -549,7 +647,7 @@ fn main() {
 
     let max_loops = match args.count {
         Some(c) => c,
-        None if args.interval == 1 && std::env::args().len() == 1 => 1,
+        None if args.interval == 1 && !args.has_positional_args => 1,
         None => u64::MAX,
     };
 
