@@ -5,8 +5,7 @@ use libc::{
 use std::env;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::fs::{self};
 use std::mem;
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -480,29 +479,25 @@ fn update_nics(
     }
 }
 
-fn parse_proc_kv_tables(reader: &mut BufReader<File>) -> HashMap<(String, String), u64> {
-    let _ = reader.seek(SeekFrom::Start(0));
-    let mut lines = reader.lines().map_while(Result::ok);
-    let mut map = HashMap::new();
+fn parse_proc_kv_tables(path: &str) -> Option<KvMap> {
+    let content = fs::read_to_string(path).ok()?;
+    let mut lines = content.lines();
+    let mut map = KvMap::new();
 
     while let (Some(header_line), Some(val_line)) = (lines.next(), lines.next()) {
-        let Some((prefix_h, keys_str)) = header_line.split_once(':') else {
-            continue;
-        };
-        let Some((prefix_v, vals_str)) = val_line.split_once(':') else {
-            continue;
-        };
+        let Some((prefix_h, keys_str)) = header_line.split_once(':') else { continue };
+        let Some((prefix_v, vals_str)) = val_line.split_once(':') else { continue };
         if prefix_h != prefix_v {
             continue;
         }
-        let prefix = prefix_h.trim().to_string();
+        let prefix = prefix_h.trim();
         for (k, v) in keys_str.split_whitespace().zip(vals_str.split_whitespace()) {
             if let Ok(num) = v.parse::<u64>() {
-                map.insert((prefix.clone(), k.to_string()), num);
+                map.insert((prefix.to_string(), k.to_string()), num);
             }
         }
     }
-    map
+    Some(map)
 }
 
 fn read_ip_stats(kv: &KvMap) -> IpStats {
@@ -622,8 +617,6 @@ fn main() {
     let boot_time = fetch_boot_time();
 
     let mut nics: Vec<NicData> = Vec::new();
-    let mut snmp = File::open("/proc/net/snmp").ok().map(BufReader::new);
-    let mut netstat = File::open("/proc/net/netstat").ok().map(BufReader::new);
 
     let mut ip_old = IpStats {
         timestamp: boot_time,
@@ -685,17 +678,9 @@ fn main() {
 
         let t_str = time_label();
 
-        let ext_kv: Option<KvMap> = if show_tcp || show_udp {
-            netstat.as_mut().map(parse_proc_kv_tables)
-        } else {
-            None
-        };
+        let ext_kv  = if show_tcp || show_udp { parse_proc_kv_tables("/proc/net/netstat") } else { None };
 
-        let snmp_kv: Option<KvMap> = if show_tcp || show_udp {
-            snmp.as_mut().map(parse_proc_kv_tables)
-        } else {
-            None
-        };
+        let snmp_kv = if show_tcp || show_udp { parse_proc_kv_tables("/proc/net/snmp") } else { None };
 
         if let Some(kv) = &ext_kv {
             let ip_new = read_ip_stats(kv);
