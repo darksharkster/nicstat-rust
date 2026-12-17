@@ -265,7 +265,12 @@ fn parse_args() -> Args {
             eprintln!("nicstat: invalid interval: {iv_str}");
             process::exit(1);
         });
+        if opts.interval == 0 {
+            eprintln!("nicstat: interval must be at least 1");
+            process::exit(1);
+        }
     }
+
     if let Some(cnt_str) = positionals.get(1) {
         opts.has_positional_args = true;
         opts.count = Some(cnt_str.parse::<u64>().unwrap_or_else(|_| {
@@ -273,6 +278,7 @@ fn parse_args() -> Args {
             process::exit(1);
         }));
     }
+
     if positionals.len() > 2 {
         eprintln!("nicstat: too many positional arguments");
         print_usage(1);
