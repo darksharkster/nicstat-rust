@@ -135,6 +135,8 @@ struct UdpStats {
     out_errors: u64,
 }
 
+type KvMap = HashMap<(String, String), u64>;
+
 fn print_usage(exit_code: i32) -> ! {
     eprintln!(
         "USAGE: nicstat [-hvnsxpztualMU] [-i int[,int...]] [-S int:mbps[,int:mbps...]] [interval [count]]\n\
@@ -513,8 +515,7 @@ fn read_ip_stats(netstat: &mut BufReader<File>) -> IpStats {
     }
 }
 
-fn read_udp_stats(snmp: &mut BufReader<File>) -> UdpStats {
-    let kv = parse_proc_kv_tables(snmp);
+fn read_udp_stats(kv: &KvMap) -> UdpStats {
     let get = |k: &str| *kv.get(&("Udp".into(), k.into())).unwrap_or(&0);
     UdpStats {
         timestamp: now_secs(),
@@ -525,8 +526,7 @@ fn read_udp_stats(snmp: &mut BufReader<File>) -> UdpStats {
     }
 }
 
-fn read_tcp_stats(snmp: &mut BufReader<File>) -> TcpStats {
-    let kv = parse_proc_kv_tables(snmp);
+fn read_tcp_stats(kv: &KvMap) -> TcpStats {
     let get = |k: &str| *kv.get(&("Tcp".into(), k.into())).unwrap_or(&0);
     TcpStats {
         timestamp: now_secs(),
@@ -686,6 +686,12 @@ fn main() {
 
         let t_str = time_label();
 
+        let snmp_kv: Option<KvMap> = if show_tcp || show_udp {
+            snmp.as_mut().map(parse_proc_kv_tables)
+        } else {
+            None
+        };
+
         if show_tcp || show_udp {
             if let Some(ns) = netstat.as_mut() {
                 let ip_new = read_ip_stats(ns);
@@ -700,9 +706,9 @@ fn main() {
             }
         }
 
-        if show_tcp {
-            if let Some(s) = snmp.as_mut() {
-                let tcp_new = read_tcp_stats(s);
+        if let Some(kv) = &snmp_kv {
+            if show_tcp {
+                let tcp_new = read_tcp_stats(kv);
                 let dt = (tcp_new.timestamp - tcp_old.timestamp).max(0.001);
                 let rate = |new: u64, old: u64| new.saturating_sub(old) as f64 / dt;
                 println!(
@@ -715,22 +721,20 @@ fn main() {
                 );
                 tcp_old = tcp_new;
             }
-        }
 
-        if show_udp {
-             if let Some(s) = snmp.as_mut() {
-                 let udp_new = read_udp_stats(s);
-                 let dt = (udp_new.timestamp - udp_old.timestamp).max(0.001);
-                 let rate = |new: u64, old: u64| new.saturating_sub(old) as f64 / dt;
-                 println!(
-                        "{t_str} UDP: InDG/s={:.2} OutDG/s={:.2} InErr/s={:.2} OutErr/s={:.2}",
-                        rate(udp_new.in_datagrams, udp_old.in_datagrams),
-                        rate(udp_new.out_datagrams, udp_old.out_datagrams),
-                        rate(udp_new.in_errors, udp_old.in_errors),
-                        rate(udp_new.out_errors, udp_old.out_errors),
-                 );
-                 udp_old = udp_new;
-             }
+            if show_udp {
+                let udp_new = read_udp_stats(kv);
+                let dt = (udp_new.timestamp - udp_old.timestamp).max(0.001);
+                let rate = |new: u64, old: u64| new.saturating_sub(old) as f64 / dt;
+                println!(
+                       "{t_str} UDP: InDG/s={:.2} OutDG/s={:.2} InErr/s={:.2} OutErr/s={:.2}",
+                       rate(udp_new.in_datagrams, udp_old.in_datagrams),
+                       rate(udp_new.out_datagrams, udp_old.out_datagrams),
+                       rate(udp_new.in_errors, udp_old.in_errors),
+                       rate(udp_new.out_errors, udp_old.out_errors),
+                );
+                udp_old = udp_new;
+            }
         }
 
         if line_count == 0 && !matches!(style, OutputStyle::Parseable | OutputStyle::ExtendedParseable) {
