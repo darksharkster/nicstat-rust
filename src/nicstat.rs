@@ -505,8 +505,7 @@ fn parse_proc_kv_tables(reader: &mut BufReader<File>) -> HashMap<(String, String
     map
 }
 
-fn read_ip_stats(netstat: &mut BufReader<File>) -> IpStats {
-    let kv = parse_proc_kv_tables(netstat);
+fn read_ip_stats(kv: &KvMap) -> IpStats {
     let get = |k: &str| *kv.get(&("IpExt".into(), k.into())).unwrap_or(&0);
     IpStats {
         timestamp: now_secs(),
@@ -686,24 +685,28 @@ fn main() {
 
         let t_str = time_label();
 
+        let ext_kv: Option<KvMap> = if show_tcp || show_udp {
+            netstat.as_mut().map(parse_proc_kv_tables)
+        } else {
+            None
+        };
+
         let snmp_kv: Option<KvMap> = if show_tcp || show_udp {
             snmp.as_mut().map(parse_proc_kv_tables)
         } else {
             None
         };
 
-        if show_tcp || show_udp {
-            if let Some(ns) = netstat.as_mut() {
-                let ip_new = read_ip_stats(ns);
-                let dt = (ip_new.timestamp - ip_old.timestamp).max(0.001);
-                let kb = |new: u64, old: u64| new.saturating_sub(old) as f64 / 1024.0 / dt;
-                println!(
-                    "{t_str} IP:  InKB/s={:.2} OutKB/s={:.2}",
-                    kb(ip_new.in_octets, ip_old.in_octets),
-                    kb(ip_new.out_octets, ip_old.out_octets),
-                );
-                ip_old = ip_new;
-            }
+        if let Some(kv) = &ext_kv {
+            let ip_new = read_ip_stats(kv);
+            let dt = (ip_new.timestamp - ip_old.timestamp).max(0.001);
+            let kb = |new: u64, old: u64| new.saturating_sub(old) as f64 / 1024.0 / dt;
+            println!(
+                "{t_str} IP:  InKB/s={:.2} OutKB/s={:.2}",
+                kb(ip_new.in_octets, ip_old.in_octets),
+                kb(ip_new.out_octets, ip_old.out_octets),
+            );
+            ip_old = ip_new;
         }
 
         if let Some(kv) = &snmp_kv {
